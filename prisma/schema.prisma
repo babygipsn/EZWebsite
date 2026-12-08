@@ -1,0 +1,168 @@
+// EZWebsite data model
+// Flow: Customer submits a Request -> becomes a Project -> AI generates a draft
+// -> team edits + chats -> team prices it -> customer pays or declines
+// -> on payment, customer gets the site + AI tutorial -> optional managed hosting subscription.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  CUSTOMER
+  ADMIN
+}
+
+// Lifecycle of a single website project.
+enum ProjectStatus {
+  SUBMITTED // request received, nothing built yet
+  GENERATING // AI is producing the first draft
+  IN_REVIEW // team is editing / customer can preview & give feedback
+  PRICED // team has set a price, awaiting customer decision
+  PAID // customer paid; deliverables unlocked
+  DECLINED // customer declined the price; project closed
+  DELIVERED // site + tutorial handed over
+}
+
+// A paid change request made after the site was already delivered.
+enum RevisionStatus {
+  REQUESTED // customer asked for changes; team hasn't quoted yet
+  IN_PROGRESS // team is working on the changes
+  PRICED // team quoted a price for the changes
+  PAID // customer paid; changes delivered
+  DECLINED // customer declined the change quote
+}
+
+enum HostingPlan {
+  MONTHLY
+  YEARLY
+}
+
+enum HostingStatus {
+  NONE
+  PENDING // customer requested hosting, provisioning
+  ACTIVE
+  PAST_DUE
+  CANCELED
+}
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  name         String
+  passwordHash String
+  role         Role      @default(CUSTOMER)
+  createdAt    DateTime  @default(now())
+
+  projects     Project[]
+  messages     Message[]
+}
+
+model Project {
+  id            String        @id @default(cuid())
+  status        ProjectStatus @default(SUBMITTED)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  // Owner (the customer who requested it)
+  customer      User          @relation(fields: [customerId], references: [id])
+  customerId    String
+
+  // --- The request brief (what the customer told us) ---
+  businessName  String
+  industry      String
+  goal          String        // what the site is for
+  pages         String        // comma-separated list of desired pages
+  styleNotes    String        // colors, vibe, references
+  contactInfo   String        // info to put on the site
+  extraNotes    String        @default("")
+
+  // --- The website itself ---
+  generatedHtml String        @default("") // full self-contained HTML document
+  aiNotes       String        @default("") // model's notes about the draft
+
+  // --- Build effort tracking (drives pricing) ---
+  hoursSpent    Float         @default(0)
+  difficulty    Int           @default(2) // 1 (easy) .. 5 (hard) multiplier band
+
+  // --- Pricing / payment ---
+  priceCents    Int?          // one-time build price, set by the team
+  priceNote     String        @default("")
+  paidAt        DateTime?
+
+  // --- Deliverables ---
+  tutorialMd    String        @default("") // AI-generated setup tutorial (markdown)
+
+  // --- Hosting ---
+  hostingStatus HostingStatus @default(NONE)
+  subdomain     String?       @unique
+  hosting       HostingSubscription?
+
+  messages      Message[]
+  events        ProjectEvent[]
+  revisions     ProjectRevision[]
+  archives      WebsiteArchive[]
+}
+
+// One paid round of post-delivery changes. Each has its own price, separate
+// from the original build fee.
+model ProjectRevision {
+  id          String         @id @default(cuid())
+  project     Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectId   String
+  round       Int            // 1, 2, 3 … per project
+  description String         // what the customer wants changed
+  status      RevisionStatus @default(REQUESTED)
+  priceCents  Int?
+  priceNote   String         @default("")
+  paidAt      DateTime?
+  createdAt   DateTime       @default(now())
+}
+
+// A snapshot of a delivered website, kept so older versions aren't lost when the
+// site is changed. Capped per project (oldest pruned when full); restorable on request.
+model WebsiteArchive {
+  id         String   @id @default(cuid())
+  project    Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectId  String
+  html       String
+  tutorialMd String   @default("")
+  label      String   // e.g. "Before change request #2"
+  createdAt  DateTime @default(now())
+}
+
+model Message {
+  id         String   @id @default(cuid())
+  project    Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectId  String
+  author     User     @relation(fields: [authorId], references: [id])
+  authorId   String
+  body       String
+  createdAt  DateTime @default(now())
+}
+
+// Lightweight audit trail shown on both portals.
+model ProjectEvent {
+  id         String   @id @default(cuid())
+  project    Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectId  String
+  kind       String   // e.g. "created", "generated", "priced", "paid", "hosting_active"
+  detail     String   @default("")
+  createdAt  DateTime @default(now())
+}
+
+model HostingSubscription {
+  id           String        @id @default(cuid())
+  project      Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectId    String        @unique
+  plan         HostingPlan
+  status       HostingStatus @default(PENDING)
+  priceCents   Int
+  startedAt    DateTime      @default(now())
+  renewsAt     DateTime
+  canceledAt   DateTime?
+}
